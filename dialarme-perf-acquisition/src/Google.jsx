@@ -284,27 +284,20 @@ export default function OngletGoogle({ g }) {
           series={[{ key: "absTop", nom: "1re position abs.", couleur: C.violet }, { key: "top", nom: "Haut de page", couleur: C.bleuFonce }]} />
       </div>
 
-      {/* Bataille à l'impression — concurrents */}
-      <Titre note="Part d'impressions dans les enchères (Auction Insights). Non fourni par l'API Google : alimenté par un Google Sheet. Dialarme en trait épais, les 4 principaux concurrents par part d'impressions moyenne. Une courbe qui monte = concurrent de plus en plus visible.">
-        Bataille à l'impression — Dialarme vs concurrents
+      {/* Pression concurrentielle (automatique) */}
+      <Titre note="Google ne publie pas les parts d'impressions nominatives de vos concurrents via son API. Signal automatique à la place : la part de vos impressions que des concurrents vous prennent en étant mieux classés (meilleur Ad Rank). « Perdu au classement » qui monte pendant que votre taux d'impressions baisse = la concurrence gagne du terrain.">
+        Pression concurrentielle
       </Titre>
-      {g.concurrents && Array.isArray(g.concurrents.serie) && g.concurrents.serie.length ? (
-        <Courbe
-          titre="Taux d'impressions par acteur (%)"
-          data={g.concurrents.serie}
-          unite="pct"
-          hauteur={300}
-          series={(g.concurrents.domaines || []).map((d) => ({ key: d.key, nom: d.label, couleur: d.couleur, largeur: d.vous ? 3.2 : 2 }))}
-        />
-      ) : (
-        <div style={{ background: C.blanc, border: `1px dashed ${C.ligne}`, borderRadius: 12, padding: 22, fontSize: 13, color: C.gris, lineHeight: 1.6 }}>
-          <div style={{ fontWeight: 700, color: C.anthracite, marginBottom: 8 }}>Source concurrents à brancher (Google Sheet)</div>
-          <div><b>1.</b> Google Ads → <i>Analyse des enchères (Auction Insights)</i>, segmenté par semaine → exporter.</div>
-          <div><b>2.</b> Dans un Google Sheet, trois colonnes : <code>date</code> · <code>domaine</code> · <code>taux_impressions</code> (une ligne par semaine et par domaine ; votre ligne nommée « Vous » ou « dialarme »).</div>
-          <div><b>3.</b> Fichier → Partager → <i>Publier sur le web</i> → format CSV, puis coller l'URL dans la variable d'environnement <code>AUCTION_INSIGHTS_CSV_URL</code> (Vercel).</div>
-          <div style={{ marginTop: 8, color: C.anthracite }}>Le graphique 5 courbes (vous + 4 concurrents) s'affiche alors automatiquement, et se met à jour à chaque ajout de semaine.</div>
-        </div>
-      )}
+      <div style={grille}>
+        <Courbe titre="Vous vs concurrents dans l'enchère (%)"
+          note="Votre part d'impressions captée, face au % perdu parce que des concurrents sont mieux classés que vous."
+          data={serie} unite="pct" hauteur={260}
+          series={[{ key: "tauxImpr", nom: "Vous (taux d'impressions)", couleur: C.bleu, largeur: 3 }, { key: "perduRang", nom: "Perdu aux concurrents (classement)", couleur: C.rouge }]} />
+        <Courbe titre="Perte au classement dans le temps (%)"
+          note="La tendance seule : si elle monte, vos concurrents vous passent devant de plus en plus souvent."
+          data={serie} unite="pct" hauteur={260} remplir
+          series={[{ key: "perduRang", nom: "Perdu au classement", couleur: C.rouge }]} />
+      </div>
 
       {/* Volume & coût */}
       <Titre>Volume &amp; coût du trafic</Titre>
