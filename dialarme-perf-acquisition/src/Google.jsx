@@ -190,12 +190,43 @@ function Courbe({ titre, note, data = [], series = [], unite = "nb", hauteur = 2
 }
 
 /* ---------- tuile KPI ---------- */
-function Tuile({ label, valeur, accent, aide }) {
+// Calcule le delta vs période précédente. sens : "haut" (hausse = bien),
+// "bas" (baisse = bien), "neutre" (gris). Les % sont comparés en points.
+function deltaInfo(cur, prec, unite, sens) {
+  if (cur == null || prec == null) return null;
+  const fleche = (up) => (up ? "▲" : "▼");
+  let up, txt;
+  if (unite === "pct") {
+    const d = Math.round((cur - prec) * 10) / 10;
+    if (d === 0) return { txt: "= stable", couleur: C.grisClair };
+    up = d > 0;
+    txt = `${fleche(up)} ${Math.abs(d).toString().replace(".", ",")} pts`;
+  } else {
+    if (!prec) return null;
+    const d = Math.round(((cur - prec) / Math.abs(prec)) * 1000) / 10;
+    if (d === 0) return { txt: "= stable", couleur: C.grisClair };
+    up = d > 0;
+    txt = `${fleche(up)} ${Math.abs(d).toString().replace(".", ",")} %`;
+  }
+  let couleur = C.grisClair;
+  if (sens === "haut") couleur = up ? C.vert : C.rouge;
+  else if (sens === "bas") couleur = up ? C.rouge : C.vert;
+  return { txt, couleur };
+}
+
+function TuileD({ label, valeur, prec, unite = "nb", sens = "neutre", accent, aide }) {
+  const d = deltaInfo(valeur, prec, unite, sens);
   return (
     <div style={{ background: C.blanc, borderRadius: 12, border: `1px solid ${C.ligne}`, padding: "16px 18px" }}>
       <div style={{ fontSize: 12, color: C.gris, marginBottom: 6 }}>{label}</div>
-      <div style={{ fontSize: 24, fontWeight: 800, color: accent || C.anthracite }}>{valeur}</div>
-      {aide && <div style={{ fontSize: 11, color: C.grisClair, marginTop: 4 }}>{aide}</div>}
+      <div style={{ fontSize: 24, fontWeight: 800, color: accent || C.anthracite }}>{fmtVal(valeur, unite)}</div>
+      {d ? (
+        <div style={{ fontSize: 12, fontWeight: 700, color: d.couleur, marginTop: 5 }}>
+          {d.txt} <span style={{ color: C.grisClair, fontWeight: 400 }}>vs préc.</span>
+        </div>
+      ) : aide ? (
+        <div style={{ fontSize: 11, color: C.grisClair, marginTop: 5 }}>{aide}</div>
+      ) : null}
     </div>
   );
 }
@@ -219,6 +250,8 @@ export default function OngletGoogle({ g }) {
 
   if (!g) return <p style={{ color: C.gris }}>Aucune donnée Google Ads sur cette période.</p>;
   const t = g.totaux || {};
+  const tp = g.totauxPrec || {};
+  const pp = g.periodePrec;
   const serie = g.serie || [];
 
   // Coût / positionné en moyenne glissante 7 jours (lisse le bruit des faibles volumes quotidiens)
@@ -238,24 +271,29 @@ export default function OngletGoogle({ g }) {
         Google Ads — détail
       </Titre>
 
-      {/* North Star */}
+      {/* North Star — avec évolution vs période précédente */}
+      {pp && (
+        <div style={{ fontSize: 12, color: C.gris, margin: "0 0 10px" }}>
+          Évolution vs période précédente de même durée ({fmtJour(pp.du)} – {fmtJour(pp.au)}). Vert = favorable, rouge = défavorable.
+        </div>
+      )}
       <div style={{ ...grille, gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
-        <Tuile label="Dépense" valeur={chf(t.depense)} />
-        <Tuile label="Leads positionnés" valeur={nb(t.positionnes)} accent={C.vert} />
-        <Tuile label="Coût / positionné" valeur={chf(t.coutParPositionne)} accent={C.vert} aide="dépense ÷ positionnés (période)" />
-        <Tuile label="Taux de positionnement" valeur={pct(t.tauxPositionnement)} />
-        <Tuile label="Taux d'impressions" valeur={pct(t.tauxImpr)} accent={C.bleu} aide="part de la demande captée" />
-        <Tuile label="% perdu — budget" valeur={pct(t.perduBudget)} accent={C.rouge} aide="impressions ratées faute de budget" />
-        <Tuile label="% perdu — classement" valeur={pct(t.perduRang)} accent={C.orange} aide="ratées faute d'enchère / qualité" />
-        <Tuile label="Leads bruts" valeur={nb(t.leads)} />
-        <Tuile label="Clics" valeur={nb(t.clics)} />
-        <Tuile label="CTR" valeur={pct(t.ctr)} />
-        <Tuile label="CPC moyen" valeur={chf(t.cpc)} />
-        <Tuile label="Conversions (régie)" valeur={nb(t.conversions)} aide="≠ positionné" />
-        <Tuile label="Coût / conversion" valeur={chf(t.coutParConversion)} />
-        <Tuile label="Délai médian 1er appel" valeur={t.delaiMedianMin != null ? `${t.delaiMedianMin} min` : "—"} />
-        <Tuile label="Rappelés < 1 h" valeur={pct(t.partSousUneHeure)} />
-        <Tuile label="Faux leads" valeur={`${nb(t.morts)}${t.tauxMorts != null ? ` (${pct(t.tauxMorts)})` : ""}`} accent={C.rouge} />
+        <TuileD label="Dépense" valeur={t.depense} prec={tp.depense} unite="chf" sens="neutre" />
+        <TuileD label="Leads positionnés" valeur={t.positionnes} prec={tp.positionnes} unite="nb" sens="haut" accent={C.vert} />
+        <TuileD label="Coût / positionné" valeur={t.coutParPositionne} prec={tp.coutParPositionne} unite="chf" sens="bas" accent={C.vert} />
+        <TuileD label="Taux de positionnement" valeur={t.tauxPositionnement} prec={tp.tauxPositionnement} unite="pct" sens="haut" />
+        <TuileD label="Taux d'impressions" valeur={t.tauxImpr} prec={tp.tauxImpr} unite="pct" sens="haut" accent={C.bleu} />
+        <TuileD label="% perdu — budget" valeur={t.perduBudget} prec={tp.perduBudget} unite="pct" sens="bas" accent={C.rouge} />
+        <TuileD label="% perdu — classement" valeur={t.perduRang} prec={tp.perduRang} unite="pct" sens="bas" accent={C.orange} />
+        <TuileD label="Leads bruts" valeur={t.leads} prec={tp.leads} unite="nb" sens="haut" />
+        <TuileD label="Clics" valeur={t.clics} prec={tp.clics} unite="nb" sens="haut" />
+        <TuileD label="CTR" valeur={t.ctr} prec={tp.ctr} unite="pct" sens="haut" />
+        <TuileD label="CPC moyen" valeur={t.cpc} prec={tp.cpc} unite="chf" sens="bas" />
+        <TuileD label="Conversions (régie)" valeur={t.conversions} prec={tp.conversions} unite="nb" sens="haut" />
+        <TuileD label="Coût / conversion" valeur={t.coutParConversion} prec={tp.coutParConversion} unite="chf" sens="bas" />
+        <TuileD label="Délai médian 1er appel" valeur={t.delaiMedianMin} prec={tp.delaiMedianMin} unite="min" sens="bas" />
+        <TuileD label="Rappelés < 1 h" valeur={t.partSousUneHeure} prec={tp.partSousUneHeure} unite="pct" sens="haut" />
+        <TuileD label="Faux leads" valeur={t.morts} prec={tp.morts} unite="nb" sens="bas" accent={C.rouge} aide={t.tauxMorts != null ? `${pct(t.tauxMorts)} des leads` : null} />
       </div>
 
       {/* Performance au positionné */}

@@ -189,6 +189,73 @@ function finaliser(c) {
   };
 }
 
+/* Totaux Google (pour comparer deux périodes) à partir des leads Airtable
+   et de la série quotidienne Windsor. Mêmes règles que les tuiles. */
+function googleTotaux(leads, googleJour) {
+  const n = (v) => Number(v) || 0;
+  const r1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
+  const r2 = (v) => (v == null ? null : Math.round(v * 100) / 100);
+  const med = (a) => {
+    if (!a.length) return null;
+    const t = [...a].sort((x, y) => x - y);
+    const m = Math.floor(t.length / 2);
+    return t.length % 2 ? t[m] : Math.round((t[m - 1] + t[m]) / 2);
+  };
+
+  let nbLeads = 0, morts = 0, nonTraites = 0, positionnes = 0, contactes = 0, sousUneHeure = 0;
+  const delais = [];
+  for (const l of leads) {
+    const f = l.fields;
+    if (cohorteLead(f) !== "google") continue;
+    const statut = String(f.STATUT || "");
+    nbLeads += 1;
+    if (f.HORODATAGE_1ER_APPEL) {
+      contactes += 1;
+      const d = Number(f.DELAI_1ER_APPEL_MIN);
+      if (Number.isFinite(d) && d >= 0) { delais.push(d); if (d <= 60) sousUneHeure += 1; }
+    }
+    if (statut === "Non-traité") nonTraites += 1;
+    if (STATUTS_MORTS.includes(statut)) morts += 1;
+    if (f.DATE_POSITIONNEMENT) positionnes += 1;
+  }
+
+  let impressions = 0, clicks = 0, spend = 0, conv = 0, wImp = 0;
+  let aIS = 0, aPB = 0, aPR = 0, aAT = 0, aTop = 0;
+  for (const row of googleJour) {
+    const imp = Math.round(n(row.impressions));
+    impressions += imp;
+    clicks += Math.round(n(row.clicks));
+    spend += n(row.spend);
+    conv += n(row.conversions);
+    if (imp) {
+      wImp += imp;
+      aIS += n(row.search_impression_share) * 100 * imp;
+      aPB += n(row.search_budget_lost_impression_share) * 100 * imp;
+      aPR += n(row.search_rank_lost_impression_share) * 100 * imp;
+      aAT += n(row.search_absolute_top_impression_share) * 100 * imp;
+      aTop += n(row.search_top_impression_share) * 100 * imp;
+    }
+  }
+
+  return {
+    depense: r2(spend), leads: nbLeads, positionnes,
+    coutParPositionne: positionnes && spend ? r2(spend / positionnes) : null,
+    tauxPositionnement: nbLeads ? r1((positionnes / nbLeads) * 100) : null,
+    morts, tauxMorts: nbLeads ? r1((morts / nbLeads) * 100) : null, nonTraites,
+    delaiMedianMin: med(delais),
+    partSousUneHeure: contactes ? r1((sousUneHeure / contactes) * 100) : null,
+    clics: clicks, impressions, conversions: r1(conv),
+    ctr: impressions ? r1((clicks / impressions) * 100) : null,
+    cpc: clicks ? r2(spend / clicks) : null,
+    coutParConversion: conv ? r2(spend / conv) : null,
+    tauxImpr: wImp ? r1(aIS / wImp) : null,
+    perduBudget: wImp ? r1(aPB / wImp) : null,
+    perduRang: wImp ? r1(aPR / wImp) : null,
+    absTop: wImp ? r1(aAT / wImp) : null,
+    top: wImp ? r1(aTop / wImp) : null,
+  };
+}
+
 /* ---------------- Route ---------------- */
 
 export default async function handler(req, res) {
@@ -452,6 +519,25 @@ export default async function handler(req, res) {
         top: pond("top"),
       },
     };
+
+    // Période précédente de même durée, pour les deltas des tuiles Google
+    try {
+      const msJ = 86400000;
+      const d0 = new Date(du), d1 = new Date(au);
+      const lenJ = Math.max(1, Math.round((d1 - d0) / msJ));
+      const prevAu = new Date(d0.getTime() - msJ);        // veille de `du`
+      const prevDu = new Date(d0.getTime() - lenJ * msJ); // lenJ jours avant `du`
+      const fmt = (dt) => dt.toISOString().slice(0, 10);
+      const [leadsPrec, googleJourPrec] = await Promise.all([
+        lireLeads(fmt(new Date(prevDu.getTime() - msJ)), du),
+        lireWindsorChamps("google_ads", fmt(prevDu), fmt(prevAu), GOOGLE_CHAMPS_JOUR),
+      ]);
+      googleAds.totauxPrec = googleTotaux(leadsPrec, googleJourPrec);
+      googleAds.periodePrec = { du: fmt(prevDu), au: fmt(prevAu) };
+    } catch (e) {
+      console.error("Période précédente indisponible", e);
+      googleAds.totauxPrec = null;
+    }
 
     return res.status(200).json({
       ok: true,
