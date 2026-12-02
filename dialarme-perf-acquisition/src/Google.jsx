@@ -221,6 +221,17 @@ export default function OngletGoogle({ g }) {
   const t = g.totaux || {};
   const serie = g.serie || [];
 
+  // Coût / positionné en moyenne glissante 7 jours (lisse le bruit des faibles volumes quotidiens)
+  const ROLL = 7;
+  const serieCout = serie.map((d, i) => {
+    let s = 0, p = 0;
+    for (let j = Math.max(0, i - ROLL + 1); j <= i; j++) {
+      s += serie[j].spend || 0;
+      p += serie[j].positionnes || 0;
+    }
+    return { date: d.date, coutPos: p > 0 ? Math.round((s / p) * 100) / 100 : null };
+  });
+
   return (
     <div>
       <Titre note="Tout l'onglet est au niveau du compte Google Ads (Search + PMax). Les « conversions » sont le signal de la régie (formulaire Devis sur mesure + appels), à distinguer du lead positionné réel, issu d'Airtable.">
@@ -252,6 +263,9 @@ export default function OngletGoogle({ g }) {
         Performance au lead positionné
       </Titre>
       <div style={grille}>
+        <Courbe titre="Coût / positionné — moyenne glissante 7 j (CHF)"
+          note="Dépense cumulée sur 7 jours ÷ positionnés cumulés sur 7 jours. Lisse le bruit des faibles volumes quotidiens ; c'est la courbe de votre métrique de rémunération."
+          data={serieCout} unite="chf" remplir series={[{ key: "coutPos", nom: "Coût / positionné (7 j)", couleur: C.vert }]} />
         <Courbe titre="Dépense par jour (CHF)" data={serie} unite="chf" remplir series={[{ key: "spend", nom: "Dépense", couleur: C.anthracite }]} />
         <Courbe titre="Leads & positionnés Google par jour" data={serie} unite="nb"
           series={[{ key: "leadsAirtable", nom: "Leads", couleur: C.grisClair }, { key: "positionnes", nom: "Positionnés", couleur: C.vert }]} />
