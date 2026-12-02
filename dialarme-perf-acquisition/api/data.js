@@ -123,6 +123,112 @@ async function lireGoogleDetail(du, au) {
   ]);
 }
 
+/* ---------------- Auction Insights (concurrents) via Google Sheet CSV ----------------
+   Google n'expose pas l'Auction Insights par l'API : on lit un Google Sheet publié en CSV.
+   Colonnes attendues (souples) : une date/semaine, un domaine, un taux d'impressions. */
+const CSV_CONCURRENTS = process.env.AUCTION_INSIGHTS_CSV_URL || "";
+
+function parseCsv(txt) {
+  const lignes = txt.replace(/\r/g, "").split("\n").filter((l) => l.trim() !== "");
+  if (!lignes.length) return [];
+  const delim = (lignes[0].match(/;/g) || []).length > (lignes[0].match(/,/g) || []).length ? ";" : ",";
+  const split = (ligne) => {
+    const out = []; let cur = "", q = false;
+    for (let i = 0; i < ligne.length; i++) {
+      const c = ligne[i];
+      if (q) {
+        if (c === '"') { if (ligne[i + 1] === '"') { cur += '"'; i++; } else q = false; }
+        else cur += c;
+      } else if (c === '"') q = true;
+      else if (c === delim) { out.push(cur); cur = ""; }
+      else cur += c;
+    }
+    out.push(cur);
+    return out.map((s) => s.trim());
+  };
+  const entetes = split(lignes[0]).map((h) => h.toLowerCase());
+  return lignes.slice(1).map((l) => {
+    const cells = split(l); const o = {};
+    entetes.forEach((h, i) => (o[h] = cells[i] == null ? "" : cells[i]));
+    return o;
+  });
+}
+
+function trouveCol(entetes, oui, non = []) {
+  for (const h of entetes) if (oui.some((m) => h.includes(m)) && !non.some((m) => h.includes(m))) return h;
+  return null;
+}
+
+function parsePart(v) {
+  if (v == null) return null;
+  let s = String(v).trim().toLowerCase();
+  if (!s || s === "--" || s === "-" || s === "n/a") return null;
+  const inf = s.includes("<"), sup = s.includes(">");
+  s = s.replace(/[<>%\s]/g, "").replace(",", ".");
+  let n = parseFloat(s);
+  if (!Number.isFinite(n)) return null;
+  if (n <= 1 && !inf && !sup) n = n * 100; // décimal 0-1 => %
+  if (inf && n <= 10) n = 9.9;
+  if (sup && n >= 90) n = 90.1;
+  return Math.round(n * 10) / 10;
+}
+
+async function lireConcurrents() {
+  if (!CSV_CONCURRENTS) return null;
+  let rows;
+  try {
+    const r = await fetch(CSV_CONCURRENTS);
+    if (!r.ok) return null;
+    rows = parseCsv(await r.text());
+  } catch (e) {
+    console.error("CSV concurrents injoignable", e);
+    return null;
+  }
+  if (!rows.length) return null;
+  const entetes = Object.keys(rows[0]);
+  const colDate = trouveCol(entetes, ["date", "semaine", "week", "jour", "mois", "month"]);
+  const colDom = trouveCol(entetes, ["domaine", "domain", "affich", "display", "participant", "concurrent", "url"]);
+  const colIs =
+    trouveCol(entetes, ["taux", "impression", "share", "part"], ["chevauch", "overlap", "position", "surclass", "outrank", "haut", "abs"]) ||
+    trouveCol(entetes, ["taux", "impression", "share", "part"]);
+  if (!colDate || !colDom || !colIs) return { erreur: "colonnes_introuvables", entetes };
+
+  const parDom = {}, parDate = {};
+  for (const row of rows) {
+    const d = String(row[colDate] || "").trim();
+    const dom = String(row[colDom] || "").trim();
+    const is = parsePart(row[colIs]);
+    if (!d || !dom || is == null) continue;
+    const estVous = /vous|you|dialarme/i.test(dom);
+    const cle = estVous ? "__vous__" : dom.toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    parDom[cle] = parDom[cle] || { cle, label: estVous ? "Dialarme (vous)" : dom, vous: estVous, somme: 0, n: 0 };
+    parDom[cle].somme += is;
+    parDom[cle].n += 1;
+    parDate[d] = parDate[d] || { date: d };
+    parDate[d][cle] = is;
+  }
+  const domaines = Object.values(parDom).map((x) => ({ ...x, moy: x.somme / x.n }));
+  const vous = domaines.find((x) => x.vous);
+  const autres = domaines.filter((x) => !x.vous).sort((a, b) => b.moy - a.moy).slice(0, 4);
+  const choisis = [...(vous ? [vous] : []), ...autres];
+  if (!choisis.length) return { erreur: "aucune_ligne" };
+  const palette = ["#4285F4", "#C8102E", "#E8833A", "#8430CE"];
+  const domsSortie = choisis.map((x, i) => ({
+    key: x.cle,
+    label: x.label,
+    couleur: x.vous ? "#2F2F2E" : palette[(choisis.filter((c) => !c.vous).indexOf(x)) % 4],
+    vous: !!x.vous,
+  }));
+  const serie = Object.values(parDate)
+    .map((o) => {
+      const row = { date: o.date };
+      for (const dd of choisis) row[dd.cle] = o[dd.cle] == null ? null : o[dd.cle];
+      return row;
+    })
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return { serie, domaines: domsSortie };
+}
+
 /* ---------------- Classement en cohortes ---------------- */
 
 function cohorteLead(f) {
@@ -209,12 +315,13 @@ export default async function handler(req, res) {
     const veille = new Date(new Date(du).getTime() - 86400000).toISOString().slice(0, 10);
     const lendemain = new Date(new Date(au).getTime() + 86400000).toISOString().slice(0, 10);
 
-    const [leads, commerciaux, meta, google, googleDetail] = await Promise.all([
+    const [leads, commerciaux, meta, google, googleDetail, concurrents] = await Promise.all([
       lireLeads(veille, lendemain),
       lireTable(TABLE_COMMERCIAUX, new URLSearchParams([["fields[]", "PRENOM"]])),
       lireDepenses("facebook", du, au),
       lireDepenses("google_ads", du, au),
       lireGoogleDetail(du, au),
+      lireConcurrents(),
     ]);
     const [googleJour, googleCampagne] = googleDetail;
 
@@ -428,6 +535,7 @@ export default async function handler(req, res) {
     const googleAds = {
       serie: serieGoogle,
       parCampagne: campagnesGoogle,
+      concurrents: concurrents || null,
       totaux: {
         depense: g.depense,
         leads: g.leads,

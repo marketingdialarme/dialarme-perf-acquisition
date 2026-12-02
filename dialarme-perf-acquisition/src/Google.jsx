@@ -156,7 +156,7 @@ function Courbe({ titre, note, data = [], series = [], unite = "nb", hauteur = 2
 
             {remplir && series.length === 1 && <path d={aire(series[0].key)} fill={series[0].couleur} opacity={0.1} />}
             {series.map((s) => (
-              <path key={s.key} d={path(s.key)} fill="none" stroke={s.couleur} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+              <path key={s.key} d={path(s.key)} fill="none" stroke={s.couleur} strokeWidth={s.largeur || 2} strokeLinejoin="round" strokeLinecap="round" />
             ))}
 
             {series.map((s) => {
@@ -283,6 +283,28 @@ export default function OngletGoogle({ g }) {
         <Courbe titre="Présence en haut de page (%)" note="Part des impressions en 1re position absolue et en haut de page." data={serie} unite="pct"
           series={[{ key: "absTop", nom: "1re position abs.", couleur: C.violet }, { key: "top", nom: "Haut de page", couleur: C.bleuFonce }]} />
       </div>
+
+      {/* Bataille à l'impression — concurrents */}
+      <Titre note="Part d'impressions dans les enchères (Auction Insights). Non fourni par l'API Google : alimenté par un Google Sheet. Dialarme en trait épais, les 4 principaux concurrents par part d'impressions moyenne. Une courbe qui monte = concurrent de plus en plus visible.">
+        Bataille à l'impression — Dialarme vs concurrents
+      </Titre>
+      {g.concurrents && Array.isArray(g.concurrents.serie) && g.concurrents.serie.length ? (
+        <Courbe
+          titre="Taux d'impressions par acteur (%)"
+          data={g.concurrents.serie}
+          unite="pct"
+          hauteur={300}
+          series={(g.concurrents.domaines || []).map((d) => ({ key: d.key, nom: d.label, couleur: d.couleur, largeur: d.vous ? 3.2 : 2 }))}
+        />
+      ) : (
+        <div style={{ background: C.blanc, border: `1px dashed ${C.ligne}`, borderRadius: 12, padding: 22, fontSize: 13, color: C.gris, lineHeight: 1.6 }}>
+          <div style={{ fontWeight: 700, color: C.anthracite, marginBottom: 8 }}>Source concurrents à brancher (Google Sheet)</div>
+          <div><b>1.</b> Google Ads → <i>Analyse des enchères (Auction Insights)</i>, segmenté par semaine → exporter.</div>
+          <div><b>2.</b> Dans un Google Sheet, trois colonnes : <code>date</code> · <code>domaine</code> · <code>taux_impressions</code> (une ligne par semaine et par domaine ; votre ligne nommée « Vous » ou « dialarme »).</div>
+          <div><b>3.</b> Fichier → Partager → <i>Publier sur le web</i> → format CSV, puis coller l'URL dans la variable d'environnement <code>AUCTION_INSIGHTS_CSV_URL</code> (Vercel).</div>
+          <div style={{ marginTop: 8, color: C.anthracite }}>Le graphique 5 courbes (vous + 4 concurrents) s'affiche alors automatiquement, et se met à jour à chaque ajout de semaine.</div>
+        </div>
+      )}
 
       {/* Volume & coût */}
       <Titre>Volume &amp; coût du trafic</Titre>
