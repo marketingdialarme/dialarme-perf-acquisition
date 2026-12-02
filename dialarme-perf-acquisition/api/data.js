@@ -83,6 +83,46 @@ async function lireDepenses(connecteur, du, au) {
   }
 }
 
+/* Lecture Windsor générique : on choisit les champs (donc la granularité).
+   Inclure "date" => une ligne par jour ; inclure "campaign" => une ligne par campagne. */
+async function lireWindsorChamps(connecteur, du, au, champs) {
+  const cle = process.env.WINDSOR_API_KEY;
+  if (!cle) return [];
+  const qs = new URLSearchParams({
+    api_key: cle,
+    date_from: du,
+    date_to: au,
+    fields: champs,
+    _renderer: "json",
+  });
+  try {
+    const r = await fetch(`https://connectors.windsor.ai/${connecteur}?${qs}`);
+    if (!r.ok) return [];
+    const data = await r.json();
+    return Array.isArray(data.data) ? data.data : [];
+  } catch (e) {
+    console.error("Windsor injoignable", connecteur, e);
+    return [];
+  }
+}
+
+/* Détail Google Ads : série quotidienne (métriques + taux d'impressions)
+   et agrégat par campagne. Deux appels, mis en parallèle. */
+const GOOGLE_CHAMPS_JOUR =
+  "date,impressions,clicks,spend,conversions,search_impression_share," +
+  "search_budget_lost_impression_share,search_rank_lost_impression_share," +
+  "search_absolute_top_impression_share,search_top_impression_share";
+const GOOGLE_CHAMPS_CAMPAGNE =
+  "campaign,impressions,clicks,spend,conversions,cost_per_conversion," +
+  "search_impression_share,search_budget_lost_impression_share,search_rank_lost_impression_share";
+
+async function lireGoogleDetail(du, au) {
+  return Promise.all([
+    lireWindsorChamps("google_ads", du, au, GOOGLE_CHAMPS_JOUR),
+    lireWindsorChamps("google_ads", du, au, GOOGLE_CHAMPS_CAMPAGNE),
+  ]);
+}
+
 /* ---------------- Classement en cohortes ---------------- */
 
 function cohorteLead(f) {
@@ -169,12 +209,14 @@ export default async function handler(req, res) {
     const veille = new Date(new Date(du).getTime() - 86400000).toISOString().slice(0, 10);
     const lendemain = new Date(new Date(au).getTime() + 86400000).toISOString().slice(0, 10);
 
-    const [leads, commerciaux, meta, google] = await Promise.all([
+    const [leads, commerciaux, meta, google, googleDetail] = await Promise.all([
       lireLeads(veille, lendemain),
       lireTable(TABLE_COMMERCIAUX, new URLSearchParams([["fields[]", "PRENOM"]])),
       lireDepenses("facebook", du, au),
       lireDepenses("google_ads", du, au),
+      lireGoogleDetail(du, au),
     ]);
+    const [googleJour, googleCampagne] = googleDetail;
 
     const nomsConseillers = Object.fromEntries(
       commerciaux.map((c) => [c.id, c.fields.PRENOM || "?"])
@@ -186,6 +228,8 @@ export default async function handler(req, res) {
     const creatives = {};
     const parConseiller = {};
     const parJour = {};
+    const gLeadsParJour = {}; // leads Google par jour d'arrivée
+    const gPosParJour = {};   // positionnés Google par jour de positionnement
 
     for (const l of leads) {
       const f = l.fields;
@@ -236,6 +280,14 @@ export default async function handler(req, res) {
         parJour[jour] = parJour[jour] || { google: 0, meta_form: 0, meta_lp: 0, positionnes: 0 };
         if (parJour[jour][k] !== undefined) parJour[jour][k] += 1;
         if (f.DATE_POSITIONNEMENT) parJour[jour].positionnes += 1;
+      }
+
+      if (k === "google") {
+        if (jour) gLeadsParJour[jour] = (gLeadsParJour[jour] || 0) + 1;
+        if (f.DATE_POSITIONNEMENT) {
+          const dp = String(f.DATE_POSITIONNEMENT).slice(0, 10);
+          if (dp) gPosParJour[dp] = (gPosParJour[dp] || 0) + 1;
+        }
       }
 
       if (k === "meta_lp") {
@@ -291,18 +343,127 @@ export default async function handler(req, res) {
       }))
       .sort((a, b) => (b.positionnes - a.positionnes) || (b.leads - a.leads));
 
+    const cohortesFinal = Object.fromEntries(
+      Object.entries(cohortes).map(([k, v]) => [k, finaliser(v)])
+    );
+
+    /* ---------------- Détail Google Ads (onglet dédié) ---------------- */
+    const n = (v) => Number(v) || 0;
+    const r1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
+    const r2 = (v) => (v == null ? null : Math.round(v * 100) / 100);
+    const jourVide = (d) => ({
+      date: d, spend: 0, clicks: 0, impressions: 0, conversions: 0,
+      ctr: null, cpc: null, tauxImpr: null, perduBudget: null,
+      perduRang: null, absTop: null, top: null, positionnes: 0, leadsAirtable: 0,
+    });
+
+    const jourMap = {};
+    for (const row of googleJour) {
+      const d = String(row.date || "").slice(0, 10);
+      if (!d) continue;
+      const impressions = Math.round(n(row.impressions));
+      const clicks = Math.round(n(row.clicks));
+      const spend = n(row.spend);
+      jourMap[d] = {
+        date: d,
+        spend: r2(spend),
+        clicks,
+        impressions,
+        conversions: r1(n(row.conversions)),
+        ctr: impressions ? r1((clicks / impressions) * 100) : null,
+        cpc: clicks ? r2(spend / clicks) : null,
+        tauxImpr: r1(n(row.search_impression_share) * 100),
+        perduBudget: r1(n(row.search_budget_lost_impression_share) * 100),
+        perduRang: r1(n(row.search_rank_lost_impression_share) * 100),
+        absTop: r1(n(row.search_absolute_top_impression_share) * 100),
+        top: r1(n(row.search_top_impression_share) * 100),
+        positionnes: 0,
+        leadsAirtable: 0,
+      };
+    }
+    for (const [d, v] of Object.entries(gLeadsParJour)) {
+      (jourMap[d] = jourMap[d] || jourVide(d)).leadsAirtable = v;
+    }
+    for (const [d, v] of Object.entries(gPosParJour)) {
+      (jourMap[d] = jourMap[d] || jourVide(d)).positionnes = v;
+    }
+    const serieGoogle = Object.values(jourMap).sort((a, b) => a.date.localeCompare(b.date));
+
+    const sImpr = serieGoogle.reduce((s, d) => s + n(d.impressions), 0);
+    const sClicks = serieGoogle.reduce((s, d) => s + n(d.clicks), 0);
+    const sSpend = serieGoogle.reduce((s, d) => s + n(d.spend), 0);
+    const sConv = serieGoogle.reduce((s, d) => s + n(d.conversions), 0);
+    // Les taux d'impressions ne s'additionnent pas : moyenne pondérée par les impressions.
+    const pond = (key) => {
+      let imp = 0, acc = 0;
+      for (const d of serieGoogle) {
+        if (d[key] != null && d.impressions) { imp += d.impressions; acc += d[key] * d.impressions; }
+      }
+      return imp ? r1(acc / imp) : null;
+    };
+
+    const campagnesGoogle = (googleCampagne || [])
+      .map((c) => {
+        const impressions = Math.round(n(c.impressions));
+        const clicks = Math.round(n(c.clicks));
+        const spend = n(c.spend);
+        const conv = n(c.conversions);
+        return {
+          campagne: String(c.campaign || "(sans nom)"),
+          depense: r2(spend),
+          clics: clicks,
+          impressions,
+          conversions: r1(conv),
+          ctr: impressions ? r1((clicks / impressions) * 100) : null,
+          cpc: clicks ? r2(spend / clicks) : null,
+          coutParConversion: conv ? r2(spend / conv) : null,
+          tauxImpr: r1(n(c.search_impression_share) * 100),
+          perduBudget: r1(n(c.search_budget_lost_impression_share) * 100),
+          perduRang: r1(n(c.search_rank_lost_impression_share) * 100),
+        };
+      })
+      .sort((a, b) => b.depense - a.depense);
+
+    const g = cohortesFinal.google;
+    const googleAds = {
+      serie: serieGoogle,
+      parCampagne: campagnesGoogle,
+      totaux: {
+        depense: g.depense,
+        leads: g.leads,
+        positionnes: g.positionnes,
+        coutParPositionne: g.coutParPositionne,
+        tauxPositionnement: g.tauxPositionnement,
+        morts: g.morts,
+        tauxMorts: g.tauxMorts,
+        nonTraites: g.nonTraites,
+        delaiMedianMin: g.delaiMedianMin,
+        partSousUneHeure: g.partSousUneHeure,
+        clics: sClicks,
+        impressions: sImpr,
+        conversions: r1(sConv),
+        ctr: sImpr ? r1((sClicks / sImpr) * 100) : null,
+        cpc: sClicks ? r2(sSpend / sClicks) : null,
+        coutParConversion: sConv ? r2(sSpend / sConv) : null,
+        tauxImpr: pond("tauxImpr"),
+        perduBudget: pond("perduBudget"),
+        perduRang: pond("perduRang"),
+        absTop: pond("absTop"),
+        top: pond("top"),
+      },
+    };
+
     return res.status(200).json({
       ok: true,
       periode: { du, au },
       depensesDisponibles: meta.length + google.length > 0,
-      cohortes: Object.fromEntries(
-        Object.entries(cohortes).map(([k, v]) => [k, finaliser(v)])
-      ),
+      cohortes: cohortesFinal,
       creatives: listeCreatives,
       parConseiller,
       parJour: Object.entries(parJour)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([jour, v]) => ({ jour, ...v })),
+      googleAds,
     });
   } catch (e) {
     console.error("Erreur dashboard", e);

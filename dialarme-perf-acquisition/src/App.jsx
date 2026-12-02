@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import OngletGoogle from "./Google.jsx";
 
 const C = {
   jaune: "#E3DC00",
@@ -104,7 +105,7 @@ export default function App() {
       </header>
 
       <nav style={{ display: "flex", gap: 4, padding: "0 28px", background: C.blanc, borderBottom: `1px solid ${C.ligne}` }}>
-        {[["apercu", "Vue d'ensemble"], ["funnel", "Funnel"], ["creatives", "Créatives"], ["ops", "Opérations"]].map(([k, l]) => (
+        {[["apercu", "Vue d'ensemble"], ["google", "Google Ads"], ["funnel", "Funnel"], ["creatives", "Créatives"], ["ops", "Opérations"]].map(([k, l]) => (
           <button key={k} onClick={() => setOnglet(k)}
             style={{ padding: "14px 18px", border: "none", background: "none", cursor: "pointer", fontSize: 14, fontWeight: onglet === k ? 700 : 500, borderBottom: onglet === k ? `3px solid ${C.jaune}` : "3px solid transparent", color: C.anthracite }}>
             {l}
@@ -158,6 +159,8 @@ export default function App() {
             })}
           </div>
         )}
+
+        {data && onglet === "google" && <OngletGoogle g={data.googleAds} />}
 
         {data && onglet === "funnel" && (
           <Tableau
